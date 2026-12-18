@@ -2,15 +2,15 @@
   "status": "success",
   "response": {
     "update_date": "18/12/2026",
-    "update_time": "17:44",
+    "update_time": "23:37",
     "price": {
       "gold": {
-        "buy": "61457",
-        "sell": "61657"
+        "buy": "61282",
+        "sell": "61482"
       },
       "gold_bar": {
-        "buy": "61457",
-        "sell": "61657"
+        "buy": "61282",
+        "sell": "61482"
       }
     }
   }

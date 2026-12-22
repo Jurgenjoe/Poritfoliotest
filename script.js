@@ -272,117 +272,10 @@ function renderLineChart(tf) {
   // % กำไร/ขาดทุนรวมวันนี้ (ตัวเดียวกับที่การ์ดสรุปด้านบนแสดง) — ใช้โชว์บนหัวการ์ดเสมอ ไม่ว่าจะเลือกช่วงเวลาไหน
   const totalPctToday = totalCostUSD > 0 ? ((realTodayUSD - totalCostUSD) / totalCostUSD * 100) : 0;
 
-  // ---- จุดจริงทั้งหมด: ไล่ compound จาก daily_pct (ใช้ interpolate เสมอ ไม่ขึ้นกับ timeframe ที่เลือกแสดง) ----
-  // multiplier = มูลค่าพอร์ต ÷ ต้นทุนรวม ณ ขณะนั้น (1.00 = คืนทุนพอดี, 1.10 = กำไรสะสม 10%)
-  const finalizedRecs = (_dailyPct || [])
-    .filter(r => r.finalized && r.date >= PORTFOLIO_START && r.date <= todayKey)
-    .sort((a, b) => a.date.localeCompare(b.date));
-
-  // จุดสุดท้าย (วันนี้) ใช้มูลค่าจริงตรงๆ เสมอ (แม่นยำ 100% ไม่ผ่านการ compound สะสมที่อาจคลาดเคลื่อนเล็กน้อย)
-  const todayMultiplier = totalCostUSD > 0 ? (realTodayUSD / totalCostUSD) : 1;
-
-  // ✦ FIX: ของเดิมไล่ compound "ไปข้างหน้า" โดยเริ่มนับ multiplier = 1.0 (เท่าทุนพอดี) ที่วันแรก
-  // ที่มีข้อมูล daily_pct (ซึ่งเพิ่งเริ่มเก็บได้ไม่กี่สัปดาห์) ทั้งที่วันเริ่มลงทุนจริงคือ
-  // PORTFOLIO_START (ก.พ. 67) — ทำให้ช่วงตั้งแต่ ก.พ. 67 ถึงก่อนวันที่เริ่มมี daily_pct ถูกมองว่า
-  // "เท่าทุนตลอด" (เส้นแบน) แล้วต้องยัดการเติบโตทั้งหมดลงในช่วงไม่กี่สัปดาห์สุดท้าย → กราฟพุ่งตั้งฉาก
-  //
-  // แก้เป็นไล่ compound "ย้อนกลับ" จากมูลค่าจริงวันนี้ (ซึ่งรู้แน่นอน) ผ่าน % รายวันที่บันทึกไว้
-  // ทำให้จุดจริงทุกจุดสอดคล้องกับมูลค่าวันนี้เป๊ะ ไม่มีจุด "รีเซ็ตเป็นเท่าทุน" ผิดที่ผิดทาง
-  const realPoints = [{ t: portfolioStartDate.getTime(), m: 1 }]; // จุดเริ่มลงทุน = ทุน 100% (0% กำไร/ขาดทุน)
-  let multiplier = todayMultiplier;
-  for (let i = finalizedRecs.length - 1; i >= 0; i--) {
-    const r = finalizedRecs[i];
-    realPoints.push({ t: new Date(r.date).getTime(), m: multiplier });
-    multiplier = multiplier / (1 + r.pct / 100); // ถอย 1 วันย้อนกลับ (ก่อนวันนี้จะเปลี่ยน pct%)
-  }
-  realPoints.push({ t: today.getTime(), m: todayMultiplier });
-  realPoints.sort((a, b) => a.t - b.t);
-
-  // เลขสุ่มแบบ deterministic (seed จาก string) — ใช้แทน Math.random เพื่อให้ค่าที่ "เมค" ขึ้นมา
-  // คงที่เหมือนเดิมทุกครั้งที่ re-render กราฟ ไม่กระพริบเปลี่ยนไปมา
-  function pseudoRandom(seedStr) {
-    let h = 2166136261;
-    for (let i = 0; i < seedStr.length; i++) {
-      h ^= seedStr.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return ((h >>> 0) % 100000) / 100000; // 0..1
-  }
-
-  // ประมาณการเติบโตแบบ compound ระหว่างจุดจริง 2 จุดที่ใกล้ที่สุด
-  // + เติมความเป็นธรรมชาติแบบกราฟหุ้นจริง (ขึ้นๆ ลงๆ เล็กน้อยรอบเส้นเทรนด์) ให้ช่วงที่ไม่มีข้อมูลจริงเก่าๆ
-  //   ให้หน้าตาคล้ายตัวอย่างที่แนบมา — ค่าที่เมคนี้ deterministic ตาม seedKey (ไม่เปลี่ยนทุกครั้งที่โหลดใหม่)
-  //   และจะเท่ากับ 0 ที่จุดจริงทั้งสองฝั่งเป๊ะๆ เสมอ (ไม่กระทบตัวเลขจริง)
-  function estimateAt(ts, seedKey) {
-    let lo = realPoints[0], hi = realPoints[realPoints.length - 1];
-    for (let i = 0; i < realPoints.length - 1; i++) {
-      if (ts >= realPoints[i].t && ts <= realPoints[i + 1].t) { lo = realPoints[i]; hi = realPoints[i + 1]; break; }
-    }
-    if (hi.t === lo.t) return lo.m;
-    const frac = (ts - lo.t) / (hi.t - lo.t);
-    let m;
-    if (lo.m > 0 && hi.m > 0) m = lo.m * Math.pow(hi.m / lo.m, frac); // compound growth ระหว่าง 2 จุดจริง
-    else m = lo.m + (hi.m - lo.m) * frac; // เผื่อกรณีค่าติดลบ/ศูนย์
-
-    if (seedKey && frac > 0 && frac < 1) {
-      const r1 = pseudoRandom(seedKey + '_a') - 0.5;
-      const r2 = pseudoRandom(seedKey + '_b') - 0.5;
-      const r3 = pseudoRandom(seedKey + '_c') - 0.5;
-      const envelope = Math.sin(frac * Math.PI); // = 0 ที่ frac 0 และ 1 (จุดจริง) ไม่กระทบค่าจริงเลย
-      const wave = Math.sin(frac * Math.PI * (3 + r1 * 3)) * 0.55
-                 + Math.sin(frac * Math.PI * (8 + r2 * 5)) * 0.30
-                 + Math.sin(frac * Math.PI * (15 + r3 * 6)) * 0.15;
-      const noiseAmp = 0.025; // ความแรงของคลื่นเทียม ~2.5%
-      m = m * (1 + envelope * wave * noiseAmp);
-    }
-    return m;
-  }
-
-  // สร้างวันเทรดทุกวัน จ-ศ ตั้งแต่จุดเริ่มของ timeframe ที่เลือก ถึงวันนี้ (ไว้ทำ label แกน x)
-  const allDates = [];
-  const cursor = new Date(fromDate);
-  while (cursor <= today) {
-    const dow = cursor.getDay();
-    if (dow >= 1 && dow <= 5) allDates.push(cursor.toISOString().slice(0, 10));
-    cursor.setDate(cursor.getDate() + 1);
-  }
-  if (allDates.length === 0 || allDates[allDates.length - 1] !== todayKey) allDates.push(todayKey);
-
-  // ลดจุดข้อมูลให้พอดีกราฟ (แสดงสูงสุดประมาณ 120 จุด) แต่ต้องเก็บวันแรกและวันนี้ไว้เสมอ
-  let step = 1;
-  if (allDates.length > 500) step = 5;
-  else if (allDates.length > 250) step = 3;
-  else if (allDates.length > 120) step = 2;
-  const dates = allDates.filter((_, i) => i % step === 0 || i === allDates.length - 1);
-  if (dates[0] !== allDates[0]) dates.unshift(allDates[0]);
-
-  const realPointByDate = {};
-  realPoints.forEach(p => { realPointByDate[new Date(p.t).toISOString().slice(0, 10)] = p.m; });
-
-  // แผนที่ % เปลี่ยนแปลงรายวันที่บันทึกไว้จริง (ตัวเดียวกับตารางรายสัปดาห์) — ใช้โชว์ในทูลทิปถ้ามีข้อมูลวันนั้น
-  const dailyPctByDate = {};
-  (_dailyPct || []).forEach(r => { dailyPctByDate[r.date] = r.pct; });
-
-  // มูลค่า ณ แต่ละจุด = ต้นทุนรวม × multiplier (วันนี้จึงเท่ากับมูลค่าพอร์ตจริงพอดี)
-  const shortRange = (tf === '1W' || tf === '1M');
-  const labels = [], values = [], pointColors = [], pctCumValues = [], pctDayValues = [];
-  dates.forEach((dateKey) => {
-    const isRealPoint = Object.prototype.hasOwnProperty.call(realPointByDate, dateKey);
-    const m = isRealPoint ? realPointByDate[dateKey] : estimateAt(new Date(dateKey).getTime(), dateKey);
-    const valUSD = totalCostUSD * m;
-    const dispVal = currency === 'THB' ? valUSD * THB_RATE : valUSD;
-
-    const d = new Date(dateKey);
-    const lbl = shortRange ? `${d.getDate()}/${d.getMonth() + 1}` : `${d.getMonth() + 1}/${String(d.getFullYear()).slice(2)}`;
-
-    labels.push(lbl);
-    values.push(parseFloat(dispVal.toFixed(2)));
-    pointColors.push(isRealPoint ? '#8b5cf6' : 'rgba(90,100,120,0.5)');
-    // % กำไร/ขาดทุนสะสมตั้งแต่เริ่มลงทุน ณ จุดนั้น (m=1 คือเท่าทุนพอดี) — มีให้ทุกจุด ทั้งจุดจริงและจุดประมาณ
-    pctCumValues.push((m - 1) * 100);
-    // % เปลี่ยนแปลงของวันนั้นวันเดียว (ถ้ามีบันทึกไว้จริงในระบบ daily_pct) — ไม่มีก็เป็น null
-    pctDayValues.push(Object.prototype.hasOwnProperty.call(dailyPctByDate, dateKey) ? dailyPctByDate[dateKey] : null);
-  });
+  // กราฟใช้เฉพาะค่าที่บันทึกจริงหลังตลาดปิด (ตาราง portfolio_snapshot) ไม่มีการประมาณหรือแต่งจุด
+  const fromKey = localDateKey(fromDate);
+  const snaps = _snapshots.filter(r => r.date >= fromKey);
+  const fx = currency === 'THB' ? THB_RATE : 1;
 
   // ---- อัปเดตส่วนหัว (hero): มูลค่ารวมวันนี้, THB equivalent, % กำไรสะสม, อัตราแลกเปลี่ยน ----
   const heroDateEl = document.getElementById('heroDateLabel');
@@ -416,84 +309,36 @@ function renderLineChart(tf) {
 
   const infoEl = document.getElementById('lineChartInfo');
   if (infoEl) {
-    const nRealPoints = realPoints.length;
-    infoEl.innerHTML = `ช่วงเวลา: <b>${tf}</b>
-      &nbsp;|&nbsp; ต้นทุนรวม ${fmtCur(totalCostUSD)}
-      &nbsp;|&nbsp; มูลค่าจริงวันนี้ ${fmtCur(realTodayUSD)}
-      &nbsp;|&nbsp; จุดข้อมูลจริง ${nRealPoints} จุด (จุดสีเทาคือข้อมูลเก่าที่ยังไม่มี % รายวันจริงบันทึกไว้ — ระบบเมคขึ้นให้ดูเป็นธรรมชาติ โดยยังยึดค่าที่จุดจริงทุกจุดเป๊ะๆ)
-      &nbsp;|&nbsp; มูลค่าย้อนหลังประมาณจากต้นทุนปัจจุบัน × ผลตอบแทนสะสม`;
+    infoEl.textContent = `บันทึกจริง ${snaps.length} วัน (เริ่มเก็บ 21 ธ.ค. 2026) · มูลค่าและต้นทุน ณ ตอนปิดตลาดของแต่ละวัน` +
+      (currency === 'THB' ? ' · แปลงด้วยเรทปัจจุบัน' : '');
   }
 
   const ctx = document.getElementById('lineChart').getContext('2d');
   if (lineChartInst) lineChartInst.destroy();
-  const grad = ctx.createLinearGradient(0, 0, 0, 140);
-  grad.addColorStop(0, 'rgba(139,92,246,0.45)');
-  grad.addColorStop(1, 'rgba(139,92,246,0.0)');
-
+  const line = (label, key, color, dash) => ({
+    label, data: snaps.map(r => +(r[key] * fx).toFixed(2)),
+    borderColor: color, backgroundColor: color, borderWidth: 2, borderDash: dash,
+    pointRadius: snaps.length > 60 ? 0 : 3, tension: 0, fill: false
+  });
   lineChartInst = new Chart(ctx, {
     type: 'line',
-    data: {
-      labels,
-      datasets: [{
-        label: 'มูลค่าพอร์ต (ประมาณ)',
-        data: values,
-        borderColor: '#8b5cf6',
-        backgroundColor: grad,
-        borderWidth: 2,
-        pointRadius: dates.length > 60 ? 0 : 2, // ซ่อนจุดถ้ามีข้อมูลเยอะ
-        pointHoverRadius: 5,
-        pointBackgroundColor: pointColors,
-        tension: 0.3,
-        fill: true
-      }]
-    },
+    data: { labels: snaps.map(r => r.date), datasets: [line('มูลค่าพอร์ต', 'value', '#8b5cf6', []), line('ต้นทุน', 'cost', '#8a94a8', [5, 4])] },
     options: {
       responsive: true,
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            title: (items) => {
-              const idx = items[0].dataIndex;
-              return dates[idx] || items[0].label;
-            },
-            label: (item) => {
-              const cur = currency === 'THB' ? '฿' : '$';
-              return `${item.dataset.label}: ${cur}${fmt(item.parsed.y)}`;
-            },
-            afterLabel: (item) => {
-              const idx = item.dataIndex;
-              const lines = [];
-              const cumPct = pctCumValues[idx];
-              if (cumPct !== undefined) {
-                const sign = cumPct >= 0 ? '+' : '';
-                lines.push(`กำไรสะสม: ${sign}${cumPct.toFixed(2)}%`);
-              }
-              const dayPct = pctDayValues[idx];
-              if (dayPct !== null && dayPct !== undefined) {
-                const sign = dayPct >= 0 ? '+' : '';
-                lines.push(`เปลี่ยนแปลงวันนั้น: ${sign}${dayPct.toFixed(2)}%`);
-              } else if (!pointColors[idx] || pointColors[idx] !== '#8b5cf6') {
-                lines.push('เปลี่ยนแปลงวันนั้น: ไม่มีข้อมูลบันทึกไว้ (จุดประมาณ)');
-              }
-              return lines;
-            }
+        legend: { display: true, labels: { color: '#8a94a8' } },
+        tooltip: { callbacks: {
+          label: i => `${i.dataset.label}: ${currency === 'THB' ? '฿' : '$'}${fmt(i.parsed.y)}`,
+          footer: items => {
+            const r = snaps[items[0].dataIndex], pl = r.value - r.cost;
+            return `กำไร/ขาดทุน: ${pl >= 0 ? '+' : '-'}${currency === 'THB' ? '฿' : '$'}${fmt(Math.abs(pl * fx))} (${(r.cost > 0 ? pl / r.cost * 100 : 0).toFixed(2)}%)`;
           }
-        }
+        } }
       },
       scales: {
-        x: {
-          grid: { color: 'rgba(255,255,255,0.04)' },
-          ticks: { color: '#5a6478', font: { size: 10 }, maxTicksLimit: 7 }
-        },
-        y: {
-          grid: { color: 'rgba(255,255,255,0.04)' },
-          ticks: {
-            color: '#5a6478', font: { size: 10 },
-            callback: v => (currency === 'THB' ? '฿' : '$') + fmt(v, 0)
-          }
-        }
+        x: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#5a6478', font: { size: 10 }, maxTicksLimit: 7 } },
+        y: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: '#5a6478', font: { size: 10 } } }
       }
     }
   });
@@ -530,7 +375,14 @@ const NYSE_HOLIDAYS_2026 = new Set([
 ]);
 function isNyseHoliday(dateKey) { return NYSE_HOLIDAYS_2026.has(dateKey); }
 
+let _snapshots = []; // [{ date, value, cost }] บันทึกโดย GitHub Action เท่านั้น
+
 async function loadDailyPctFromSB() {
+  try {
+    const { data, error } = await sb.from('portfolio_snapshot').select('*').order('date', { ascending: true });
+    if (error) throw error;
+    _snapshots = (data || []).map(r => ({ date: r.date, value: parseFloat(r.value), cost: parseFloat(r.cost) }));
+  } catch (e) { console.warn('[Snapshot] โหลดไม่สำเร็จ:', e.message || e); }
   try {
     const { data, error } = await sb.from('daily_pct').select('*').order('date', { ascending: true });
     if (error) throw error;
@@ -545,20 +397,13 @@ function _saveDailyPctLocal() {
   try { localStorage.setItem('daily_pct', JSON.stringify(_dailyPct)); } catch (e) {}
 }
 
-async function upsertDailyPct(date, pct, finalized) {
+// ค่าสดของวันนี้ใช้แสดงผลเท่านั้น ไม่เขียนลงฐานข้อมูล (ผู้บันทึกมีคนเดียวคือ GitHub Action)
+function setLivePct(date, pct) {
+  const rec = { date, pct, finalized: false };
   const idx = _dailyPct.findIndex(r => r.date === date);
-  if (idx >= 0) _dailyPct[idx] = { date, pct, finalized };
-  else _dailyPct.push({ date, pct, finalized });
-  _saveDailyPctLocal();
-  try {
-    const { error } = await sb.from('daily_pct').upsert({ date, pct, finalized }, { onConflict: 'date' });
-    if (error) throw error;
-  } catch (e) {
-    console.warn('[DailyPct] Supabase upsert ไม่สำเร็จ (เก็บไว้ในเครื่องแทน):', e.message || e);
-  }
+  if (idx >= 0) _dailyPct[idx] = rec; else _dailyPct.push(rec);
 }
 
-// เวลาปัจจุบันฝั่งตลาดนิวยอร์ก (ET) — ไม่ต้องพึ่ง library เพิ่ม ใช้ Intl ในตัวเบราว์เซอร์
 function nyseNow() {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York', hour12: false,
@@ -644,16 +489,10 @@ async function updateTodayPctRecord() {
   const existing = _dailyPct.find(r => r.date === todayKey);
   if (existing?.finalized) return; // ล็อกไปแล้ว ไม่บันทึกทับ
 
-  if (sess.beforeOpenToday) {
-    // ตลาดยังไม่เปิด (หรือวันหยุดสุดสัปดาห์) -> เป็น 0.00 ไปก่อน
-    if (!existing || existing.pct !== 0 || existing.finalized) await upsertDailyPct(todayKey, 0, false);
-    renderWeeklyChange();
-    return;
-  }
+  if (sess.beforeOpenToday) { renderWeeklyChange(); return; } // ตลาดยังไม่เปิด ยังไม่มีค่าของวันนี้
 
   const livePct = computePortfolioDayChangePct();
-  if (livePct === null) return; // ยังไม่มีข้อมูลราคาพอ รอรอบถัดไป
-  await upsertDailyPct(todayKey, parseFloat(livePct.toFixed(2)), sess.hasClosedToday);
+  if (livePct !== null) setLivePct(todayKey, parseFloat(livePct.toFixed(2)));
   renderWeeklyChange();
 }
 
@@ -976,21 +815,7 @@ async function saveStock() {
     _stocks[editIndex] = entry;
   } else {
     _stocks.push(entry);
-    // init history for new stock
-    if (!_history[ticker] || _history[ticker].length === 0) {
-      _history[ticker] = [];
-      const today = new Date();
-      const histRows = [];
-      for (let i=29;i>=0;i--) {
-        const d = new Date(today); d.setDate(d.getDate()-i);
-        const key = d.toISOString().slice(0,10);
-        const j=(Math.random()-0.5)*0.04;
-        const p=parseFloat((price*(1+j-(i*0.001))).toFixed(2));
-        _history[ticker].push({date:key, price:p});
-        histRows.push({ticker, date:key, price:p});
-      }
-      await sb.from('price_history').upsert(histRows, { onConflict: 'ticker,date' });
-    }
+    if (!_history[ticker]) _history[ticker] = []; // ไม่สร้างราคาย้อนหลังปลอม
   }
 
   try {

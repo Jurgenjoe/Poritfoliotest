@@ -64,11 +64,16 @@ async function loadFromSupabase() {
       }));
     }
 
-    const { data: hist, error: he } = await sb.from('price_history').select('*').order('date', { ascending: true });
-    if (he) throw he;
+    const hist = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error: he } = await sb.from('price_history').select('*').order('date', { ascending: true }).order('id').range(from, from + 999);
+      if (he) throw he;
+      hist.push(...data);
+      if (data.length < 1000) break;
+    }
 
     _history = {};
-    (hist || []).forEach(r => {
+    hist.forEach(r => {
       if (!_history[r.ticker]) _history[r.ticker] = [];
       _history[r.ticker].push({ date: r.date, price: parseFloat(r.price) });
     });
@@ -309,20 +314,28 @@ function renderLineChart(tf) {
 
   const infoEl = document.getElementById('lineChartInfo');
   if (infoEl) {
-    infoEl.textContent = `บันทึกจริง ${snaps.length} วัน (เริ่มเก็บ 21 ธ.ค. 2026) · มูลค่าและต้นทุน ณ ตอนปิดตลาดของแต่ละวัน` +
+    infoEl.textContent = `บันทึกจริง ${snaps.length} วัน (เริ่ม 21 ธ.ค. 2026) · เส้นประสีส้มเป็นการจำลอง` +
       (currency === 'THB' ? ' · แปลงด้วยเรทปัจจุบัน' : '');
   }
+
+  // เส้นจำลอง: หุ้นชุดปัจจุบัน × ราคาที่เก็บไว้ (ไม่ใช่เงินที่มีจริงในตอนนั้น)
+  const sim = simulateHoldings(stocks, getHistory(), fromKey);
+  const dates = [...new Set([...Object.keys(sim), ...snaps.map(r => r.date)])].sort();
+  const snapBy = Object.fromEntries(snaps.map(r => [r.date, r]));
+  renderPctChart(fromKey);
 
   const ctx = document.getElementById('lineChart').getContext('2d');
   if (lineChartInst) lineChartInst.destroy();
   const line = (label, key, color, dash) => ({
-    label, data: snaps.map(r => +(r[key] * fx).toFixed(2)),
+    label, data: dates.map(d => snapBy[d] ? +(snapBy[d][key] * fx).toFixed(2) : null),
     borderColor: color, backgroundColor: color, borderWidth: 2, borderDash: dash,
-    pointRadius: snaps.length > 60 ? 0 : 3, tension: 0, fill: false
+    pointRadius: snaps.length > 60 ? 0 : 3, spanGaps: true, tension: 0, fill: false
   });
   lineChartInst = new Chart(ctx, {
     type: 'line',
-    data: { labels: snaps.map(r => r.date), datasets: [line('มูลค่าพอร์ต', 'value', '#8b5cf6', []), line('ต้นทุน', 'cost', '#8a94a8', [5, 4])] },
+    data: { labels: dates, datasets: [line('มูลค่าจริง', 'value', '#8b5cf6', []), line('ต้นทุนจริง', 'cost', '#8a94a8', [5, 4]),
+      { label: 'จำลอง (หุ้นชุดปัจจุบัน)', data: dates.map(d => sim[d] ? +(sim[d] * fx).toFixed(2) : null),
+        borderColor: '#f59e0b', borderDash: [3, 3], borderWidth: 1.5, pointRadius: 0, spanGaps: true, fill: false }] },
     options: {
       responsive: true,
       interaction: { mode: 'index', intersect: false },
@@ -331,7 +344,9 @@ function renderLineChart(tf) {
         tooltip: { callbacks: {
           label: i => `${i.dataset.label}: ${currency === 'THB' ? '฿' : '$'}${fmt(i.parsed.y)}`,
           footer: items => {
-            const r = snaps[items[0].dataIndex], pl = r.value - r.cost;
+            const r = snapBy[dates[items[0].dataIndex]];
+            if (!r) return '';
+            const pl = r.value - r.cost;
             return `กำไร/ขาดทุน: ${pl >= 0 ? '+' : '-'}${currency === 'THB' ? '฿' : '$'}${fmt(Math.abs(pl * fx))} (${(r.cost > 0 ? pl / r.cost * 100 : 0).toFixed(2)}%)`;
           }
         } }
@@ -374,6 +389,43 @@ const NYSE_HOLIDAYS_2026 = new Set([
   '2026-06-19', '2026-07-03', '2026-09-07', '2026-11-26', '2026-12-25',
 ]);
 function isNyseHoliday(dateKey) { return NYSE_HOLIDAYS_2026.has(dateKey); }
+
+function simulateHoldings(stocks, history, fromKey) {
+  const byDate = {}, last = {}, out = {};
+  stocks.forEach(s => (history[s.ticker] || []).forEach(h => { (byDate[h.date] ||= {})[s.ticker] = h.price; }));
+  Object.keys(byDate).sort().forEach(d => {
+    Object.assign(last, byDate[d]);
+    if (d >= fromKey && stocks.every(s => last[s.ticker] > 0))
+      out[d] = stocks.reduce((a, s) => a + parseFloat(s.shares) * last[s.ticker], 0);
+  });
+  return out;
+}
+
+// % สะสมจากตารางรายวัน (เฉพาะค่าที่ปิดวันแล้ว) เริ่มนับ 0% ที่ต้นช่วง
+let pctChartInst = null;
+function renderPctChart(fromKey) {
+  let canvas = document.getElementById('pctChart');
+  if (!canvas) {
+    const box = document.createElement('div');
+    box.innerHTML = '<div style="margin:12px 0 4px;color:#8a94a8;font-size:12px">% สะสมจากตารางรายวัน</div><canvas id="pctChart" height="90"></canvas>';
+    document.getElementById('lineChartInfo').before(box);
+    canvas = box.querySelector('canvas');
+  }
+  let m = 1;
+  const rows = _dailyPct.filter(r => r.finalized && r.date >= fromKey && new Date(r.date).getUTCDay() !== 0)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map(r => ({ date: r.date, cum: +(((m *= 1 + r.pct / 100) - 1) * 100).toFixed(2) }));
+  if (pctChartInst) pctChartInst.destroy();
+  pctChartInst = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: { labels: rows.map(r => r.date), datasets: [{ label: '% สะสม', data: rows.map(r => r.cum), borderColor: '#00e5a0', borderWidth: 1.5, pointRadius: 0 }] },
+    options: {
+      interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false } },
+      scales: { x: { ticks: { color: '#5a6478', maxTicksLimit: 7 } }, y: { ticks: { color: '#5a6478', callback: v => v + '%' } } }
+    }
+  });
+}
 
 let _snapshots = []; // [{ date, value, cost }] บันทึกโดย GitHub Action เท่านั้น
 

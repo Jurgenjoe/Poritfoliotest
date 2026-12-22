@@ -363,22 +363,13 @@ function renderLineChart(tf) {
   const dailyPctByDate = {};
   (_dailyPct || []).forEach(r => { dailyPctByDate[r.date] = r.pct; });
 
-  // ---- เส้นเดียว: เริ่มต้นที่ $100 เป๊ะ แล้วไต่รูปทรงเดียวกับผลตอบแทน % จริงของพอร์ต
-  // แต่ปรับสเกลให้จุดสุดท้าย (วันนี้) จบที่ "มูลค่าพอร์ตจริง" (realTodayUSD) พอดี ไม่ใช่แค่
-  // ดัชนีเล็กๆ อีกต่อไป — คือ remap ช่วง multiplier [1 .. todayMultiplier] เป็นเส้นตรงไปยัง
-  // ช่วงเงินจริง [100 .. realTodayUSD] รูปทรงกราฟ (ขึ้นๆ ลงๆ) เหมือนเดิมทุกจุด แค่สเกลปลายทาง
-  // เปลี่ยนจากดัชนีเล็กๆ เป็นมูลค่าพอร์ตจริงวันนี้ ----
-  const INDEX_BASE = 100; // เริ่มนับที่ $100 เสมอ
-  const mRange = todayMultiplier - 1; // ช่วงของ multiplier จากจุดเริ่ม (1.0) ถึงวันนี้
+  // มูลค่า ณ แต่ละจุด = ต้นทุนรวม × multiplier (วันนี้จึงเท่ากับมูลค่าพอร์ตจริงพอดี)
   const shortRange = (tf === '1W' || tf === '1M');
   const labels = [], values = [], pointColors = [], pctCumValues = [], pctDayValues = [];
   dates.forEach((dateKey) => {
     const isRealPoint = Object.prototype.hasOwnProperty.call(realPointByDate, dateKey);
     const m = isRealPoint ? realPointByDate[dateKey] : estimateAt(new Date(dateKey).getTime(), dateKey);
-    // frac = 0 ที่จุดเริ่ม (m=1), frac = 1 ที่วันนี้ (m=todayMultiplier) — remap เชิงเส้นไปเป็น
-    // มูลค่าเงินจริงระหว่าง $100 ถึงมูลค่าพอร์ตจริงวันนี้ (realTodayUSD)
-    const frac = mRange !== 0 ? (m - 1) / mRange : 0;
-    const valUSD = INDEX_BASE + frac * (realTodayUSD - INDEX_BASE);
+    const valUSD = totalCostUSD * m;
     const dispVal = currency === 'THB' ? valUSD * THB_RATE : valUSD;
 
     const d = new Date(dateKey);
@@ -430,7 +421,7 @@ function renderLineChart(tf) {
       &nbsp;|&nbsp; ต้นทุนรวม ${fmtCur(totalCostUSD)}
       &nbsp;|&nbsp; มูลค่าจริงวันนี้ ${fmtCur(realTodayUSD)}
       &nbsp;|&nbsp; จุดข้อมูลจริง ${nRealPoints} จุด (จุดสีเทาคือข้อมูลเก่าที่ยังไม่มี % รายวันจริงบันทึกไว้ — ระบบเมคขึ้นให้ดูเป็นธรรมชาติ โดยยังยึดค่าที่จุดจริงทุกจุดเป๊ะๆ)
-      &nbsp;|&nbsp; กราฟเริ่มที่ $100 แล้วไต่ตามผลตอบแทนจริงของพอร์ต จนจบที่มูลค่าพอร์ตจริงวันนี้`;
+      &nbsp;|&nbsp; มูลค่าย้อนหลังประมาณจากต้นทุนปัจจุบัน × ผลตอบแทนสะสม`;
   }
 
   const ctx = document.getElementById('lineChart').getContext('2d');
@@ -444,7 +435,7 @@ function renderLineChart(tf) {
     data: {
       labels,
       datasets: [{
-        label: 'มูลค่าพอร์ต (เริ่มจาก $100)',
+        label: 'มูลค่าพอร์ต (ประมาณ)',
         data: values,
         borderColor: '#8b5cf6',
         backgroundColor: grad,
@@ -1127,6 +1118,12 @@ async function fetchExchangeRate() {
         const srcEl  = document.getElementById('fx_source');
         if (rateEl) rateEl.textContent = `1 USD = ${THB_RATE.toFixed(2)} THB`;
         if (srcEl)  srcEl.textContent  = `${api.label} · อัปเดต ${now}`;
+        // อัปเดตยอดเงินบาทใต้มูลค่าพอร์ตด้วยเรทใหม่
+        const sub = document.getElementById('sum_value')?.parentElement.querySelector('.card-sub');
+        if (sub && currency === 'USD') {
+          const total = getStocks().reduce((a, x) => a + parseFloat(x.price) * parseFloat(x.shares), 0);
+          sub.textContent = '≈ ฿' + fmt(total * THB_RATE);
+        }
         console.log(`[FX] Rate updated: 1 USD = ${THB_RATE} THB (${api.label})`);
         return true;
       }
